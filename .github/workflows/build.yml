@@ -39,12 +39,10 @@ jobs:
 
       - name: Clone Mesa
         run: |
-          git init mesa
+          git clone --depth 1 --branch main https://gitlab.freedesktop.org/mesa/mesa.git mesa
           cd mesa
-          git remote add origin https://gitlab.freedesktop.org/mesa/mesa.git
-          git fetch --depth 1 origin "${MESA_REF}"
-          git checkout FETCH_HEAD
           echo "SHORT_HASH=$(git rev-parse --short=10 HEAD)" >> "$GITHUB_ENV"
+
 
       - name: Create Meson cross file (Adreno 732 / Cortex-X4 tuned)
         run: |
