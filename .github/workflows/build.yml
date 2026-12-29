@@ -78,7 +78,7 @@ jobs:
             --cross-file "${RUNNER_TEMP}/android-aarch64.cross" \
             -Dbuildtype=release \
             -Dstrip=true \
-            -Db_lto=true \
+            -Db_lto=false \
             -Dplatforms=android \
             -Dplatform-sdk-version="${SDK_VER}" \
             -Dandroid-stub=true \
