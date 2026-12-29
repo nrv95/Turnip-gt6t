@@ -1,0 +1,128 @@
+name: Build Turnip Driver (Realme GT 6T / Adreno 732)
+
+on:
+  workflow_dispatch:
+    inputs:
+      mesa_ref:
+        description: "Mesa git commit or branch (default: Peanuts-verified 27.0.0-R2)"
+        required: false
+        default: "2648b2059f"
+      ndk_version:
+        description: "Android NDK version"
+        required: false
+        default: "r27c"
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    env:
+      SDK_VER: "34" # Android 14 (matches Realme GT 6T launch OS)
+      MESA_REF: ${{ github.event.inputs.mesa_ref || '2648b2059f' }}
+      NDK_VER: ${{ github.event.inputs.ndk_version || 'r27c' }}
+
+    steps:
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            bison flex gettext git meson ninja-build patchelf \
+            pkg-config python3-mako python3-yaml unzip wget zip \
+            glslang-tools
+
+      - name: Download Android NDK
+        run: |
+          NDK_ZIP="android-ndk-${NDK_VER}-linux.zip"
+          wget -q "https://dl.google.com/android/repository/${NDK_ZIP}"
+          unzip -q "${NDK_ZIP}" -d "${RUNNER_TEMP}"
+          rm -f "${NDK_ZIP}"
+          echo "NDK_DIR=${RUNNER_TEMP}/android-ndk-${NDK_VER}" >> "$GITHUB_ENV"
+
+      - name: Clone Mesa
+        run: |
+          git init mesa
+          cd mesa
+          git remote add origin https://gitlab.freedesktop.org/mesa/mesa.git
+          git fetch --depth 1 origin "${MESA_REF}"
+          git checkout FETCH_HEAD
+          echo "SHORT_HASH=$(git rev-parse --short=10 HEAD)" >> "$GITHUB_ENV"
+
+      - name: Create Meson cross file (Adreno 732 / Cortex-X4 tuned)
+        run: |
+          NDK_BIN="${NDK_DIR}/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          mkdir -p "${RUNNER_TEMP}/pkgconfig"
+          cat > "${RUNNER_TEMP}/android-aarch64.cross" <<EOF
+          [binaries]
+          ar = '${NDK_BIN}/llvm-ar'
+          c = ['${NDK_BIN}/aarch64-linux-android${SDK_VER}-clang']
+          cpp = ['${NDK_BIN}/aarch64-linux-android${SDK_VER}-clang++']
+          c_ld = 'lld'
+          cpp_ld = 'lld'
+          strip = '${NDK_BIN}/llvm-strip'
+          pkg-config = ['env', 'PKG_CONFIG_LIBDIR=${RUNNER_TEMP}/pkgconfig', '/usr/bin/pkg-config']
+
+          [built-in options]
+          c_args = ['-O3', '-march=armv8.2-a+fp16+dotprod', '-mtune=cortex-x4', '-fno-plt', '-fno-math-errno', '-fno-trapping-math']
+          cpp_args = ['-O3', '-march=armv8.2-a+fp16+dotprod', '-mtune=cortex-x4', '-fno-plt', '-fno-math-errno', '-fno-trapping-math', '-fno-rtti']
+          c_link_args = ['-Wl,-O3,-Bsymbolic-functions,--icf=safe,--gc-sections,--as-needed']
+          cpp_link_args = ['-Wl,-O3,-Bsymbolic-functions,--icf=safe,--gc-sections,--as-needed']
+
+          [host_machine]
+          system = 'android'
+          cpu_family = 'aarch64'
+          cpu = 'armv8'
+          endian = 'little'
+          EOF
+
+      - name: Configure and compile Turnip (KGSL)
+        working-directory: mesa
+        run: |
+          meson setup build-android-aarch64 \
+            --cross-file "${RUNNER_TEMP}/android-aarch64.cross" \
+            -Dbuildtype=release \
+            -Dstrip=true \
+            -Db_lto=true \
+            -Dplatforms=android \
+            -Dplatform-sdk-version="${SDK_VER}" \
+            -Dandroid-stub=true \
+            -Dandroid-libbacktrace=disabled \
+            -Degl=disabled \
+            -Dgallium-drivers= \
+            -Dvulkan-drivers=freedreno \
+            -Dfreedreno-kmds=kgsl \
+            -Dglx=disabled \
+            -Dllvm=disabled \
+            -Dzstd=disabled
+          meson compile -C build-android-aarch64
+
+      - name: Package flat Adrenotools ZIP for Peanuts Native
+        run: |
+          OUT_DIR="${RUNNER_TEMP}/turnip-pkg"
+          mkdir -p "${OUT_DIR}"
+          cp mesa/build-android-aarch64/src/freedreno/vulkan/libvulkan_freedreno.so "${OUT_DIR}/"
+          patchelf --set-soname libvulkan_freedreno.so "${OUT_DIR}/libvulkan_freedreno.so"
+
+          MESA_VER=$(cat mesa/VERSION | tr -d '\n')
+          cat > "${OUT_DIR}/meta.json" <<EOF
+          {
+            "schemaVersion": 1,
+            "name": "Turnip GT6T (A732) ${MESA_VER}-${SHORT_HASH}",
+            "description": "Custom Mesa Turnip tuned for Realme GT 6T (Snapdragon 7+ Gen 3 / Adreno 732)",
+            "author": "${{ github.actor }}",
+            "packageVersion": "1",
+            "vendor": "Mesa",
+            "driverVersion": "${MESA_VER}",
+            "minApi": ${SDK_VER},
+            "libraryName": "libvulkan_freedreno.so"
+          }
+          EOF
+
+          ZIP_NAME="Turnip-GT6T-A732-${SHORT_HASH}.zip"
+          cd "${OUT_DIR}"
+          zip -9 "${GITHUB_WORKSPACE}/${ZIP_NAME}" meta.json libvulkan_freedreno.so
+          echo "ZIP_NAME=${ZIP_NAME}" >> "$GITHUB_ENV"
+
+      - name: Upload driver artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Turnip-GT6T-A732-${{ env.SHORT_HASH }}
+          path: ${{ env.ZIP_NAME }}
