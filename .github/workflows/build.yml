@@ -44,6 +44,37 @@ jobs:
           echo "SHORT_HASH=$(git rev-parse --short=10 HEAD)" >> "$GITHUB_ENV"
 
 
+      - name: Patch KGSL power constraint support working-directory: mesa
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+
+          p = Path("src/freedreno/vulkan/tu_knl_kgsl.cc")
+          s = p.read_text()
+
+          if "KGSL_CONTEXT_PWR_CONSTRAINT" in s:
+              print("KGSL_CONTEXT_PWR_CONSTRAINT already present")
+              raise SystemExit(0)
+
+          # Ensure header fallback if the Mesa/NDK kgsl header omits the define
+          guard = (
+              "\n#ifndef KGSL_CONTEXT_PWR_CONSTRAINT\n"
+              "#define KGSL_CONTEXT_PWR_CONSTRAINT 0x00000800\n"
+              "#endif\n"
+          )
+          s = re.sub(r'(#include\s+"[^"]*msm_kgsl\.h")', r'\1' + guard, s, count=1)
+
+          # Add flag inside kgsl_submitqueue_new() draw context creation
+          m = re.search(r'(kgsl_submitqueue_new[\s\S]*?\.flags\s*=\s*)([^;,\n]+)', s)
+          if not m:
+              raise SystemExit("Could not find req.flags inside kgsl_submitqueue_new()")
+          s = s[:m.start(2)] + f"({m.group(2).strip()}) | KGSL_CONTEXT_PWR_CONSTRAINT" + s[m.end(2):]
+
+          p.write_text(s)
+          print("Patched", p)
+          PY
+  
       - name: Create Meson cross file (Adreno 732 / Cortex-X4 tuned)
         run: |
           NDK_BIN="${NDK_DIR}/toolchains/llvm/prebuilt/linux-x86_64/bin"
