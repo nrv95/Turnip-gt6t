@@ -3,10 +3,6 @@ name: Build Turnip Driver (Realme GT 6T / Adreno 732)
 on:
   workflow_dispatch:
     inputs:
-      mesa_ref:
-        description: "Mesa git commit or branch (default: Peanuts-verified 27.0.0-R2)"
-        required: false
-        default: "2648b2059f"
       ndk_version:
         description: "Android NDK version"
         required: false
@@ -16,8 +12,7 @@ jobs:
   build:
     runs-on: ubuntu-latest
     env:
-      SDK_VER: "34" # Android 14 (matches Realme GT 6T launch OS)
-      MESA_REF: ${{ github.event.inputs.mesa_ref || '2648b2059f' }}
+      SDK_VER: "34"
       NDK_VER: ${{ github.event.inputs.ndk_version || 'r27c' }}
 
     steps:
@@ -43,8 +38,8 @@ jobs:
           cd mesa
           echo "SHORT_HASH=$(git rev-parse --short=10 HEAD)" >> "$GITHUB_ENV"
 
-
-      - name: Patch KGSL power constraint support working-directory: mesa
+      - name: Patch KGSL power constraint support
+        working-directory: mesa
         run: |
           python3 - <<'PY'
           from pathlib import Path
@@ -57,25 +52,34 @@ jobs:
               print("KGSL_CONTEXT_PWR_CONSTRAINT already present")
               raise SystemExit(0)
 
-          # Ensure header fallback if the Mesa/NDK kgsl header omits the define
           guard = (
               "\n#ifndef KGSL_CONTEXT_PWR_CONSTRAINT\n"
               "#define KGSL_CONTEXT_PWR_CONSTRAINT 0x00000800\n"
               "#endif\n"
           )
-          s = re.sub(r'(#include\s+"[^"]*msm_kgsl\.h")', r'\1' + guard, s, count=1)
+          new_s, n = re.subn(
+              r'(#include\s+[<"][^>"]*msm_kgsl\.h[>"])',
+              r'\1' + guard,
+              s,
+              count=1,
+          )
+          if n == 0:
+              new_s = guard + s
+          s = new_s
 
-          # Add flag inside kgsl_submitqueue_new() draw context creation
-          m = re.search(r'(kgsl_submitqueue_new[\s\S]*?\.flags\s*=\s*)([^;,\n]+)', s)
+          m = re.search(
+              r'(kgsl_submitqueue_new[\s\S]*?(?:req\.flags|\b\.flags)\s*=\s*)([^;,\n]+)',
+              s,
+          )
           if not m:
-              raise SystemExit("Could not find req.flags inside kgsl_submitqueue_new()")
-          s = s[:m.start(2)] + f"({m.group(2).strip()}) | KGSL_CONTEXT_PWR_CONSTRAINT" + s[m.end(2):]
+              raise SystemExit("Could not find flags assignment in kgsl_submitqueue_new()")
 
+          s = s[:m.start(2)] + f"({m.group(2).strip()}) | KGSL_CONTEXT_PWR_CONSTRAINT" + s[m.end(2):]
           p.write_text(s)
-          print("Patched", p)
+          print("Patched:", m.group(1) + f"({m.group(2).strip()}) | KGSL_CONTEXT_PWR_CONSTRAINT")
           PY
-  
-      - name: Create Meson cross file (Adreno 732 / Cortex-X4 tuned)
+
+      - name: Create Meson cross file
         run: |
           NDK_BIN="${NDK_DIR}/toolchains/llvm/prebuilt/linux-x86_64/bin"
           mkdir -p "${RUNNER_TEMP}/pkgconfig"
@@ -123,7 +127,7 @@ jobs:
             -Dzstd=disabled
           meson compile -C build-android-aarch64
 
-      - name: Package flat Adrenotools ZIP for Peanuts Native
+      - name: Package flat Adrenotools ZIP
         run: |
           OUT_DIR="${RUNNER_TEMP}/turnip-pkg"
           mkdir -p "${OUT_DIR}"
@@ -135,7 +139,7 @@ jobs:
           {
             "schemaVersion": 1,
             "name": "Turnip GT6T (A732) ${MESA_VER}-${SHORT_HASH}",
-            "description": "Custom Mesa Turnip tuned for Realme GT 6T (Snapdragon 7+ Gen 3 / Adreno 732)",
+            "description": "Custom Mesa Turnip with KGSL power constraint for Realme GT 6T (Adreno 732)",
             "author": "${{ github.actor }}",
             "packageVersion": "1",
             "vendor": "Mesa",
@@ -145,7 +149,7 @@ jobs:
           }
           EOF
 
-          ZIP_NAME="Turnip-GT6T-A732-${SHORT_HASH}.zip"
+          ZIP_NAME="Turnip-GT6T-A732-KGSL-${SHORT_HASH}.zip"
           cd "${OUT_DIR}"
           zip -9 "${GITHUB_WORKSPACE}/${ZIP_NAME}" meta.json libvulkan_freedreno.so
           echo "ZIP_NAME=${ZIP_NAME}" >> "$GITHUB_ENV"
@@ -153,5 +157,5 @@ jobs:
       - name: Upload driver artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Turnip-GT6T-A732-${{ env.SHORT_HASH }}
+          name: Turnip-GT6T-A732-KGSL-${{ env.SHORT_HASH }}
           path: ${{ env.ZIP_NAME }}
